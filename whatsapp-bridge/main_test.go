@@ -473,3 +473,71 @@ func TestExtractDirectPathKeepsSignedQuery(t *testing.T) {
 		t.Fatalf("extractDirectPathFromURL = %q, want %q", got, want)
 	}
 }
+
+// --- Messages sent through the bridge's own API are stored ---
+//
+// WhatsApp does not echo a client's own sends back as events, so the receive
+// path never sees them. Without storing them at send time, nothing sent through
+// /api/send could ever be read back from the message store.
+
+func TestStoreSentMessage_TextStoredUnderPhoneJIDAsFromMe(t *testing.T) {
+	ms := newTestMessageStore(t)
+	sentAt := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	msg := &waProto.Message{Conversation: proto.String("Sent via the API")}
+
+	if err := storeSentMessage(ms, phonePN, "420000000000", "api-msg-1", sentAt, msg); err != nil {
+		t.Fatalf("storeSentMessage returned error: %v", err)
+	}
+
+	var content, sender string
+	var isFromMe bool
+	err := ms.db.QueryRow(
+		"SELECT content, sender, is_from_me FROM messages WHERE id = ? AND chat_jid = ?",
+		"api-msg-1", phonePN.String(),
+	).Scan(&content, &sender, &isFromMe)
+	if err != nil {
+		t.Fatalf("sent message not found in store: %v", err)
+	}
+	if content != "Sent via the API" || sender != "420000000000" || !isFromMe {
+		t.Errorf("got content=%q sender=%q is_from_me=%v", content, sender, isFromMe)
+	}
+}
+
+func TestStoreSentMessage_KeepsExistingChatNameAndBumpsTime(t *testing.T) {
+	ms := newTestMessageStore(t)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := ms.StoreChat(phonePN.String(), "Patrick Boyd", old); err != nil {
+		t.Fatal(err)
+	}
+	sentAt := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	msg := &waProto.Message{Conversation: proto.String("hi")}
+
+	if err := storeSentMessage(ms, phonePN, "420000000000", "api-msg-2", sentAt, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	if name, _ := queryChat(ms, phonePN.String()); name != "Patrick Boyd" {
+		t.Errorf("chat name overwritten: got %q", name)
+	}
+	var last time.Time
+	_ = ms.db.QueryRow("SELECT last_message_time FROM chats WHERE jid = ?", phonePN.String()).Scan(&last)
+	if !last.Equal(sentAt) {
+		t.Errorf("last_message_time not bumped: got %v want %v", last, sentAt)
+	}
+}
+
+func TestStoreSentMessage_DocumentCaptionStored(t *testing.T) {
+	ms := newTestMessageStore(t)
+	msg := &waProto.Message{DocumentMessage: &waProto.DocumentMessage{
+		Title:    proto.String("labels.pdf"),
+		Caption:  proto.String("Here are the labels"),
+		Mimetype: proto.String("application/pdf"),
+	}}
+
+	if err := storeSentMessage(ms, phonePN, "420000000000", "api-msg-3", time.Now(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if count := queryMessageCount(ms, phonePN.String()); count != 1 {
+		t.Errorf("expected 1 stored document message, got %d", count)
+	}
+}
