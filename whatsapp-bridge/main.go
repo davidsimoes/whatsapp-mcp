@@ -466,7 +466,6 @@ type SendMessageRequest struct {
 	MediaPath string `json:"media_path,omitempty"`
 }
 
-// Function to send a WhatsApp message
 // storeSentMessage records a message this bridge sent through /api/send.
 // WhatsApp does not echo a client's own sends back as events, so the receive
 // path (handleMessage) never sees them; without this they could never be read
@@ -493,6 +492,7 @@ func storeSentMessage(messageStore *MessageStore, chatJID types.JID, ownUser, ms
 		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
 }
 
+// Function to send a WhatsApp message
 func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
