@@ -506,7 +506,7 @@ func TestStoreSentMessage_TextStoredUnderPhoneJIDAsFromMe(t *testing.T) {
 func TestStoreSentMessage_KeepsExistingChatNameAndBumpsTime(t *testing.T) {
 	ms := newTestMessageStore(t)
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := ms.StoreChat(phonePN.String(), "Patrick Boyd", old); err != nil {
+	if err := ms.StoreChat(phonePN.String(), "Alice Example", old); err != nil {
 		t.Fatal(err)
 	}
 	sentAt := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
@@ -516,7 +516,7 @@ func TestStoreSentMessage_KeepsExistingChatNameAndBumpsTime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if name, _ := queryChat(ms, phonePN.String()); name != "Patrick Boyd" {
+	if name, _ := queryChat(ms, phonePN.String()); name != "Alice Example" {
 		t.Errorf("chat name overwritten: got %q", name)
 	}
 	var last time.Time
