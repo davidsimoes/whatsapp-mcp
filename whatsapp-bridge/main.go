@@ -466,8 +466,34 @@ type SendMessageRequest struct {
 	MediaPath string `json:"media_path,omitempty"`
 }
 
+// storeSentMessage records a message this bridge sent through /api/send.
+// WhatsApp does not echo a client's own sends back as events, so the receive
+// path (handleMessage) never sees them; without this they could never be read
+// back from the store. chatJID is the phone (or group) JID the caller addressed,
+// before any LID resolution, so the row lands in the same chat as incoming
+// messages. The chat's existing name is kept; only its last_message_time moves.
+func storeSentMessage(messageStore *MessageStore, chatJID types.JID, ownUser, msgID string, timestamp time.Time, msg *waProto.Message) error {
+	content := extractTextContent(msg)
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg, timestamp, msgID)
+	if content == "" && mediaType == "" {
+		return nil
+	}
+
+	jid := chatJID.String()
+	if _, err := messageStore.db.Exec(
+		`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET last_message_time = excluded.last_message_time`,
+		jid, chatJID.User, timestamp,
+	); err != nil {
+		return fmt.Errorf("store chat: %w", err)
+	}
+
+	return messageStore.StoreMessage(msgID, jid, ownUser, content, timestamp, true,
+		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
+}
+
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message string, mediaPath string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -492,6 +518,9 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 			Server: "s.whatsapp.net", // For personal chats
 		}
 	}
+
+	// Remember the address as given, before LID resolution, for the message store.
+	chatJID := recipientJID
 
 	// For personal chats, resolve phone number JID to LID (Linked Identity).
 	// WhatsApp is migrating to LID-based addressing; messages sent to the
@@ -650,10 +679,21 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 	}
 
 	// Send message
-	_, err = client.SendMessage(context.Background(), recipientJID, msg)
+	resp, err := client.SendMessage(context.Background(), recipientJID, msg)
 
 	if err != nil {
 		return false, fmt.Sprintf("Error sending message: %v", err)
+	}
+
+	// The send succeeded; a failure to record it must not turn it into an error.
+	if messageStore != nil {
+		ownUser := ""
+		if client.Store != nil && client.Store.ID != nil {
+			ownUser = client.Store.ID.User
+		}
+		if storeErr := storeSentMessage(messageStore, chatJID, ownUser, resp.ID, resp.Timestamp, msg); storeErr != nil {
+			fmt.Printf("Warning: sent message %s not stored: %v\n", resp.ID, storeErr)
+		}
 	}
 
 	return true, fmt.Sprintf("Message sent to %s", recipient)
@@ -1150,7 +1190,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		fmt.Println("Received request to send message", req.Message, req.MediaPath)
 
 		// Send the message
-		success, message := sendWhatsAppMessage(client, req.Recipient, req.Message, req.MediaPath)
+		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, req.MediaPath)
 		fmt.Println("Message sent", success, message)
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
